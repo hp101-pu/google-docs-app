@@ -9,7 +9,9 @@ export default function AuthCallback() {
     const token = searchParams.get('token');
     if (token) {
       localStorage.setItem('token', token);
-      navigate('/dashboard', { replace: true });
+      // Go back to the document that asked for sign-in; Editor clears the value
+      const returnTo = sessionStorage.getItem('returnTo');
+      navigate(returnTo?.startsWith('/edit/') ? returnTo : '/dashboard', { replace: true });
     } else {
       navigate('/', { replace: true });
     }

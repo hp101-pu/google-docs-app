@@ -16,6 +16,7 @@ import {
   encodeAwarenessUpdate,
 } from 'y-protocols/awareness';
 import { api } from '../lib/api';
+import { useAuth } from '../hooks/useAuth';
 import { decodeYjsUpdate, encodeYjsUpdate } from '../lib/yjsSync';
 import { connectCollabTransport, type CollabTransport } from '../lib/collabTransport';
 import { CollaborationCursor } from '../lib/collaborationCursor';
@@ -29,6 +30,9 @@ import './Editor.css';
 export default function Editor() {
   const { editKey } = useParams<{ editKey: string }>();
   const navigate = useNavigate();
+  const { user, loading, login } = useAuth();
+  // Set while the server is holding this user out of the document
+  const [access, setAccess] = useState<'pending' | 'denied' | 'full' | null>(null);
   const [docTitle, setDocTitle] = useState('Untitled Document');
   const [docId, setDocId] = useState('');
   const [viewKey, setViewKey] = useState('');
@@ -44,7 +48,9 @@ export default function Editor() {
   const transportRef = useRef<CollabTransport | null>(null);
 
   useEffect(() => {
-    if (!editKey) return;
+    // The server rejects signed-out editors, so don't connect without a user
+    if (!editKey || !user) return;
+    sessionStorage.removeItem('returnTo');
 
     // Fetch doc metadata
     api.getDocByEditKey(editKey).then(doc => {
@@ -100,7 +106,13 @@ export default function Editor() {
           if (!cancelled) setConnected(false);
         },
         onMessage: (msg) => {
-          if (msg.type === 'approval_request') {
+          if (msg.type === 'pending_approval') {
+            setAccess('pending');
+          } else if (msg.type === 'approval_denied') {
+            setAccess('denied');
+          } else if (msg.type === 'room_full') {
+            setAccess('full');
+          } else if (msg.type === 'approval_request') {
             setApprovalRequests(prev => [...prev, {
               user_id: String(msg.user_id),
               moniker: String(msg.moniker),
@@ -113,6 +125,7 @@ export default function Editor() {
               colorLight: `${msg.color}40`,
             });
           } else if (msg.type === 'approved') {
+            setAccess(null);
             setConnected(true);
           } else if ((msg.type === 'sync_state' || msg.type === 'sync_update') && msg.data) {
             Y.applyUpdate(ydoc, decodeYjsUpdate(msg.data), 'remote');
@@ -144,7 +157,7 @@ export default function Editor() {
       transportRef.current?.close();
       transportRef.current = null;
     };
-  }, [awareness, editKey, navigate, ydoc]);
+  }, [awareness, editKey, navigate, user, ydoc]);
 
   useEffect(() => {
     return () => {
@@ -209,6 +222,43 @@ export default function Editor() {
     setCopied(type);
     setTimeout(() => setCopied(''), 2000);
   };
+
+  if (loading) {
+    return <Notice><div className="spinner" /></Notice>;
+  }
+
+  if (!user) {
+    return (
+      <Notice>
+        <h2>Sign in to edit this document</h2>
+        <button
+          className="btn btn-primary"
+          onClick={() => {
+            sessionStorage.setItem('returnTo', `/edit/${editKey}`);
+            login();
+          }}
+        >
+          Continue with Google
+        </button>
+      </Notice>
+    );
+  }
+
+  if (access) {
+    return (
+      <Notice>
+        <h2>
+          {access === 'pending' && 'Waiting for the owner to approve you'}
+          {access === 'denied' && 'You were not given access'}
+          {access === 'full' && 'This document is full'}
+        </h2>
+        {access === 'pending' && <p>The owner needs to have the document open.</p>}
+        <button className="btn btn-secondary" onClick={() => navigate('/dashboard')}>
+          Back to dashboard
+        </button>
+      </Notice>
+    );
+  }
 
   return (
     <div className="editor-page">
@@ -304,6 +354,18 @@ export default function Editor() {
           onDeny={() => handleDeny(req.user_id)}
         />
       ))}
+    </div>
+  );
+}
+
+function Notice({ children }: { children: React.ReactNode }) {
+  return (
+    <div style={{
+      display: 'flex', flexDirection: 'column', alignItems: 'center',
+      justifyContent: 'center', gap: 16, height: '100vh', padding: 24,
+      textAlign: 'center', background: 'var(--bg-primary)',
+    }}>
+      {children}
     </div>
   );
 }
